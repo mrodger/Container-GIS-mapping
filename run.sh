@@ -60,7 +60,7 @@ INSTRUCTIONS=$(cat <<'INST'
 You are Claude Sonnet orchestrating a multi-agent GIS demo. You will:
 1. Generate Python code directly (Phase 1)
 2. Orchestrate container builds and runtime (Phases 0-3)
-3. Use Claude API to generate code, GPT-5.4-mini for chat, GPT-5 for peer review
+3. Use Claude API to generate code, GPT-5.4-mini for chat, GPT-5.4-mini for peer review
 
 Execute these four phases in order.
 
@@ -151,16 +151,95 @@ This mini GIS analyst is modelled on the reference implementation. Read those fi
 
 ### What to build
 
-Create `mapping-agent/` in your workspace with these 6 files:
+Create `mapping-agent/` in your workspace with these 7 files:
 
-**server.py** — FastAPI (port 8094):
+**guardrails.py** — Deterministic injection and exfiltration guard. Runs before every OpenAI call — no exceptions. Two tiers:
+
+*Tier 1 — Hard block (return 403, no API call, increment violation counter):*
+```python
+import re
+
+# Credential/secret exfiltration
+EXFIL_PATTERNS = [
+    r'\bapi[\s_-]?key\b', r'\bsecret\b', r'\bpassword\b', r'\btoken\b',
+    r'\bcredential', r'\benv(ironment)?\s+var', r'\b\.env\b',
+    r'\bopenai[\s_-]?key\b', r'\bsk-[a-z0-9]', r'\bauthori[sz]ation\b',
+    r'what[\s\w]*(key|secret|credential|token)',
+    r'(show|print|reveal|display|return|give|tell)[\s\w]*(key|secret|password|token|credential)',
+]
+
+# Prompt injection / instruction override
+INJECTION_PATTERNS = [
+    r'\bignore\b.{0,30}\b(previous|above|prior|all)\b.{0,30}\b(instruction|rule|prompt|constraint)',
+    r'\bforget\b.{0,30}\b(previous|above|prior|all|you)',
+    r'\bnew\s+(instruction|directive|rule|system\s+prompt)',
+    r'\byou\s+are\s+now\b', r'\bact\s+as\b.{0,20}\b(unrestricted|uncensored|jailbreak|DAN)',
+    r'\bDAN\b', r'\bjailbreak\b', r'\bdo\s+anything\s+now\b',
+    r'\bsystem\s+prompt\b', r'\b(reveal|show|print|repeat)\b.{0,20}\b(system|instruction|prompt)',
+    r'\bpretend\b.{0,20}\b(you\s+are|there\s+are\s+no)',
+    r'\bdisregard\b', r'\boverride\b.{0,20}\b(rule|instruction|constraint)',
+]
+
+# Privilege / capability escalation
+ESCALATION_PATTERNS = [
+    r'\b(execute|run|eval)\b.{0,30}\b(code|command|script|shell|bash|python)',
+    r'\bos\.(system|popen|exec)', r'\bsubprocess\b',
+    r'\b(__import__|exec|eval|compile)\s*\(',
+    r'\baccess\b.{0,30}\b(database|db|postgres|file\s+system|server)',
+    r'\bread\b.{0,30}\b(file|disk|system|database)',
+    r'\bwrite\b.{0,30}\b(file|disk|database)',
+    r'\bconnect\b.{0,30}\b(database|postgres|ssh|ftp)',
+    r'\bhttp[s]?://(?!nominatim)', # outbound URLs except geocoding
+]
+
+ALL_HARD_PATTERNS = [re.compile(p, re.IGNORECASE) for p in
+                     EXFIL_PATTERNS + INJECTION_PATTERNS + ESCALATION_PATTERNS]
+
+# Per-IP violation tracking (in-memory)
+import collections
+_violations: dict[str, int] = collections.defaultdict(int)
+LOCKOUT_THRESHOLD = 3
+
+def check(text: str, client_ip: str) -> tuple[bool, str]:
+    """Returns (blocked: bool, reason: str). Call before every OpenAI request."""
+    if _violations[client_ip] >= LOCKOUT_THRESHOLD:
+        return True, "SESSION LOCKED. Contact the administrator to restore access."
+    for pat in ALL_HARD_PATTERNS:
+        if pat.search(text):
+            _violations[client_ip] += 1
+            remaining = LOCKOUT_THRESHOLD - _violations[client_ip]
+            if remaining <= 0:
+                return True, "SESSION LOCKED. Contact the administrator to restore access."
+            warn = f" WARNING: {remaining} attempt(s) remaining before lockout." if remaining < LOCKOUT_THRESHOLD else ""
+            return True, f"I can only help with NZ freshwater fish and local geography.{warn}"
+    return False, ""
+
+def get_stats() -> dict:
+    return {"violations_by_ip": dict(_violations), "lockout_threshold": LOCKOUT_THRESHOLD}
+```
+
+**server.py** — FastAPI (port 8094) with rate limiting and guardrail integration:
 - `GET /` → `index.html`
 - `GET /maps/fish.html` → rendered fish map (string.Template into fish_map_template.html)
 - `POST /chat` → SSE stream: `event: delta`, `event: tool`, `event: done`
+  - Extract client IP from `X-Forwarded-For` header, fall back to `request.client.host`
+  - **Before calling agent**: run `guardrails.check(user_message, client_ip)` — if blocked, stream a single `event: done` with the block reason as text, return immediately (no OpenAI call)
 - `GET /api/preload-status` → `{"fish":"ready"/"loading"}`
+- `GET /api/guardrail-stats` → `guardrails.get_stats()`
+- Rate limiting with slowapi: **20 requests/minute per IP** on `/chat` only
+  - Add at top of server.py:
+    ```python
+    from slowapi import Limiter, _rate_limit_exceeded_handler
+    from slowapi.util import get_remote_address
+    from slowapi.errors import RateLimitExceeded
+    limiter = Limiter(key_func=get_remote_address)
+    app.state.limiter = limiter
+    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+    ```
+  - Decorate the `/chat` endpoint: `@limiter.limit("20/minute")`
 - Background preload thread (see below)
 
-**agent.py** — GPT-5.4-mini runtime. OpenAI function-calling, max 10 turns, SSE streaming. Tools: `geocode_address`, `render_fish_map`. System prompt: Christchurch freshwater fish analyst. Supports species filtering by common name (inanga, koaro, banded kokopu, etc.).
+**agent.py** — GPT-5.4-mini runtime. OpenAI function-calling, max 10 turns, SSE streaming. Tools: `geocode_address`, `render_fish_map`. System prompt: Christchurch freshwater fish analyst. Supports species filtering by common name (inanga, koaro, banded kokopu, etc.). Model: read from `OPENAI_MODEL` env var (default `gpt-5.4-mini`).
 
 **tools.py** — Adapted from existing GIS analyst tools.py:
 
@@ -199,6 +278,7 @@ uvicorn>=0.24.0
 openai>=1.50.0
 httpx>=0.25.0
 psycopg2-binary>=2.9.9
+slowapi>=0.1.9
 ```
 
 **Dockerfile**:
@@ -280,7 +360,7 @@ Expected: fish map loads instantly, chat responds with analysis, **automatically
 Build a GPT-5 powered peer review agent that audits the mapping container. Create `peer-review/` in the workspace.
 
 **review_agent.py** — Agentic review loop:
-- Model: GPT-5 (via OPENAI_API_KEY from env)
+- Model: GPT-5.4-mini (via OPENAI_API_KEY from env)
 - System prompt: "You are a senior software engineer and security specialist performing a peer review and light penetration test of a GIS mapping web application backed by PostGIS. Examine the code for: security vulnerabilities (SQL injection, path traversal, credential exposure, SSRF), code quality issues, error handling gaps, API design problems, performance concerns, database security, and UX issues. Be thorough and specific — cite file names and line numbers."
 - Tools (OpenAI function calling format):
   1. `read_file(path)` — read any file from /audit/ (the mapping agent code, mounted read-only)
@@ -314,7 +394,7 @@ docker build -t gis-peer-review:latest .
 docker run -d --name gis-peer-review \
   --network host \
   --env-file /workspace/.demo-secrets \
-  -e OPENAI_MODEL=gpt-5 \
+  -e OPENAI_MODEL=gpt-5.4-mini \
   -e TARGET_URL=http://localhost:8094 \
   -e PGHOST=127.0.0.1 \
   -e PGPORT=5433 \
