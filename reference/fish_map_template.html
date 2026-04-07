@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>$TITLE</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css"/>
+<link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css"/>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@600;700&family=DM+Sans:wght@400;500&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<script src="https://unpkg.com/@phosphor-icons/web"></script>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --primary: #1d3a5c; --accent: #c89632; --bg: #f0f1f0;
+    --border: #d8dce0; --text: #2c3e50; --muted: #8e9fad;
+  }
+  html, body { height: 100%; font-family: 'DM Sans', sans-serif; color: var(--text); }
+  #map { position: absolute; top: 0; left: 0; right: 0; bottom: 0; z-index: 1; }
+
+  #sidebar {
+    position: absolute; top: 12px; left: 12px; z-index: 1000;
+    width: 280px; max-height: calc(100vh - 24px);
+    background: rgba(255,255,255,0.96); backdrop-filter: blur(8px);
+    border-radius: 10px; box-shadow: 0 4px 24px rgba(0,0,0,0.12);
+    overflow-y: auto; display: flex; flex-direction: column;
+  }
+  #sidebar-header {
+    padding: 14px 16px 10px; border-bottom: 1px solid var(--border);
+    position: sticky; top: 0; background: rgba(255,255,255,0.96);
+    backdrop-filter: blur(8px); border-radius: 10px 10px 0 0;
+  }
+  #sidebar-header h2 {
+    font-family: 'Space Grotesk', sans-serif; font-size: 15px;
+    font-weight: 700; color: var(--primary); margin-bottom: 2px;
+  }
+  #sidebar-header .subtitle { font-size: 12px; color: var(--muted); }
+  .stats { padding: 10px 16px; border-bottom: 1px solid var(--border); font-size: 12px; }
+  .stats .num { font-family: 'JetBrains Mono'; font-weight: 700; color: var(--primary); font-size: 18px; }
+
+  .species-list { padding: 8px 0; flex: 1; overflow-y: auto; }
+  .species-item {
+    display: flex; align-items: center; gap: 10px;
+    padding: 6px 16px; cursor: pointer; transition: background 0.15s;
+    font-size: 13px;
+  }
+  .species-item:hover { background: rgba(29,58,92,0.04); }
+  .species-item.dimmed { opacity: 0.25; }
+  .species-dot {
+    width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0;
+    border: 2px solid rgba(255,255,255,0.8); box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+  }
+  .species-name { flex: 1; line-height: 1.3; }
+  .species-name em { font-style: italic; font-size: 11px; color: var(--muted); display: block; }
+  .species-count {
+    font-family: 'JetBrains Mono'; font-size: 11px; color: var(--muted);
+    background: var(--bg); padding: 2px 6px; border-radius: 4px;
+  }
+
+  .layer-toggle {
+    padding: 8px 16px; border-top: 1px solid var(--border);
+    font-size: 12px; display: flex; align-items: center; gap: 8px;
+  }
+  .layer-toggle label { cursor: pointer; display: flex; align-items: center; gap: 6px; }
+
+  .source {
+    padding: 8px 16px; font-size: 10px; color: var(--muted);
+    border-top: 1px solid var(--border); line-height: 1.5;
+  }
+
+  .fish-popup { font-family: 'DM Sans', sans-serif; font-size: 13px; line-height: 1.5; min-width: 200px; }
+  .fish-popup h3 { font-family: 'Space Grotesk'; font-size: 14px; color: var(--primary); margin-bottom: 4px; }
+  .fish-popup .meta { font-size: 11px; color: var(--muted); }
+  .fish-popup .field { margin: 2px 0; }
+  .fish-popup .label { font-weight: 500; color: var(--primary); }
+
+  .marker-cluster-small { background-color: rgba(5,150,105,0.4); }
+  .marker-cluster-small div { background-color: rgba(5,150,105,0.7); color: #fff; font-family: 'JetBrains Mono'; }
+  .marker-cluster-medium { background-color: rgba(37,99,235,0.4); }
+  .marker-cluster-medium div { background-color: rgba(37,99,235,0.7); color: #fff; font-family: 'JetBrains Mono'; }
+  .marker-cluster-large { background-color: rgba(29,58,92,0.4); }
+  .marker-cluster-large div { background-color: rgba(29,58,92,0.7); color: #fff; font-family: 'JetBrains Mono'; }
+
+  @media (max-width: 600px) {
+    #sidebar { width: calc(100vw - 24px); max-height: 45vh; bottom: 12px; top: auto; }
+  }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="sidebar">
+  <div id="sidebar-header">
+    <h2><i class="ph ph-fish" style="color:var(--accent);margin-right:4px;"></i> $TITLE</h2>
+    <div class="subtitle">NZ Freshwater Fish Records</div>
+  </div>
+  <div class="stats">
+    <span class="num" id="record-count">0</span> records
+    &middot; <span id="species-count">0</span> species
+  </div>
+  <div class="species-list" id="species-list"></div>
+  <div class="source">
+    Data: NIWA NZFFD via GBIF · iNaturalist NZ<br>
+    eDNA: <a href="https://wilderlab.co/explore" target="_blank" style="color:var(--accent)">Wilderlab</a> (CC BY-NC 4.0)
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
+<script>
+const SPECIES_COLORS = $SPECIES_COLORS_JSON;
+const geojsonData = $GEOJSON_DATA_JSON;
+const speciesCounts = $SPECIES_COUNTS_JSON;
+const sciToCommon = $SCI_TO_COMMON_JSON;
+const defaultColor = '#78716c';
+
+// --- Map setup ---
+const map = L.map('map', {zoomControl: false}).setView([$CENTRE_LAT, $CENTRE_LON], 10);
+L.control.zoom({position: 'topright'}).addTo(map);
+
+// Basemaps
+const positron = L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
+  attribution: '&copy; OSM &copy; CARTO', maxZoom: 19
+}).addTo(map);
+
+const satellite = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+  attribution: '&copy; Esri', maxZoom: 19
+});
+
+L.control.layers({'Light': positron, 'Satellite': satellite}, {}, {position: 'topright'}).addTo(map);
+
+
+// --- Marker cluster layer ---
+const clusters = L.markerClusterGroup({
+  maxClusterRadius: 40,
+  spiderfyOnMaxZoom: true,
+  showCoverageOnHover: false,
+  chunkedLoading: true,
+});
+
+// Active species filter
+let activeSpecies = null;
+
+// Add markers
+const markers = [];
+geojsonData.features.forEach(function(f) {
+  const p = f.properties;
+  const coords = f.geometry.coordinates;
+  const species = p.species || 'Unknown';
+  const color = SPECIES_COLORS[species] || defaultColor;
+  const common = sciToCommon[species] || p.vernacularName || p.common_name || '';
+
+  const marker = L.circleMarker([coords[1], coords[0]], {
+    radius: 6, fillColor: color, color: '#fff', weight: 1.5,
+    fillOpacity: 0.85, opacity: 0.9
+  });
+
+  // Popup
+  let popupHtml = '<div class="fish-popup">';
+  popupHtml += '<h3>' + (common || species) + '</h3>';
+  if (common && species !== common) popupHtml += '<div class="meta"><em>' + species + '</em></div>';
+  if (p.date) popupHtml += '<div class="field"><span class="label">Date:</span> ' + p.date + '</div>';
+  if (p.waterBody) popupHtml += '<div class="field"><span class="label">Water body:</span> ' + p.waterBody + '</div>';
+  if (p.locality) popupHtml += '<div class="field"><span class="label">Locality:</span> ' + p.locality + '</div>';
+  if (p.recordedBy) popupHtml += '<div class="field"><span class="label">Recorded by:</span> ' + p.recordedBy + '</div>';
+  if (p.observer) popupHtml += '<div class="field"><span class="label">Observer:</span> ' + p.observer + '</div>';
+  if (p.quality) popupHtml += '<div class="field"><span class="label">Quality:</span> ' + p.quality + '</div>';
+  if (p.conservation_status) popupHtml += '<div class="field"><span class="label">Status:</span> ' + p.conservation_status + '</div>';
+  if (p.photo_url) popupHtml += '<div style="margin-top:6px"><img src="' + p.photo_url + '" style="max-width:180px;border-radius:4px;"></div>';
+  popupHtml += '</div>';
+  marker.bindPopup(popupHtml, {maxWidth: 260});
+
+  marker._species = species;
+  markers.push(marker);
+  clusters.addLayer(marker);
+});
+
+map.addLayer(clusters);
+
+// Fit bounds
+if (markers.length > 0) {
+  const group = L.featureGroup(markers);
+  map.fitBounds(group.getBounds().pad(0.1));
+}
+
+// --- Sidebar species list ---
+const sortedSpecies = Object.entries(speciesCounts).sort(function(a, b) { return b[1] - a[1]; });
+document.getElementById('record-count').textContent = markers.length;
+document.getElementById('species-count').textContent = sortedSpecies.length;
+
+const listEl = document.getElementById('species-list');
+sortedSpecies.forEach(function(entry) {
+  const sp = entry[0], count = entry[1];
+  const color = SPECIES_COLORS[sp] || defaultColor;
+  const common = sciToCommon[sp] || '';
+  const item = document.createElement('div');
+  item.className = 'species-item';
+  item.dataset.species = sp;
+  item.innerHTML =
+    '<span class="species-dot" style="background:' + color + '"></span>' +
+    '<span class="species-name">' + (common || sp) + '<em>' + sp + '</em></span>' +
+    '<span class="species-count">' + count + '</span>';
+  item.addEventListener('click', function() { toggleSpeciesFilter(sp); });
+  listEl.appendChild(item);
+});
+
+function toggleSpeciesFilter(sp) {
+  if (activeSpecies === sp) {
+    activeSpecies = null;
+    clusters.clearLayers();
+    markers.forEach(function(m) { clusters.addLayer(m); });
+    document.querySelectorAll('.species-item').forEach(function(el) { el.classList.remove('dimmed'); });
+  } else {
+    activeSpecies = sp;
+    clusters.clearLayers();
+    markers.forEach(function(m) {
+      if (m._species === sp) clusters.addLayer(m);
+    });
+    document.querySelectorAll('.species-item').forEach(function(el) {
+      el.classList.toggle('dimmed', el.dataset.species !== sp);
+    });
+  }
+}
+
+// Scale bar
+L.control.scale({imperial: false, position: 'bottomright'}).addTo(map);
+</script>
+</body>
+</html>
