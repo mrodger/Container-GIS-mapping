@@ -225,7 +225,7 @@ def get_stats() -> dict:
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
     ```
-  - Decorate the `/chat` endpoint: `@limiter.limit("20/minute")`
+  - Decorate the `/chat` endpoint: `@limiter.limit("30/minute")`
 - Background preload thread (see below)
 
 **agent.py** — GPT-5.4-mini runtime. OpenAI function-calling, max 10 turns, SSE streaming. Tools: `geocode_address`, `render_fish_map`. System prompt: Christchurch freshwater fish analyst. Supports species filtering by common name (inanga, koaro, banded kokopu, etc.). Model: read from `OPENAI_MODEL` env var (default `gpt-5.4-mini`).
